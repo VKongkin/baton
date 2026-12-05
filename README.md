@@ -7,8 +7,8 @@ The default team preserves the original workflow:
 | Role | Default provider | Responsibility | Access intent |
 |---|---|---|---|
 | Director | Codex | Plans work and chooses the next bounded task | Read-only |
-| Implementer | Junie | Makes the requested repository changes | Read/write |
-| Reviewer | Antigravity (`agy`) | Independently investigates and reviews | Read-only |
+| Implementer | Junie (default) | Makes the requested repository changes | Read/write |
+| Reviewer | Antigravity (`agy`, default) | Independently investigates and reviews | Read-only |
 
 All roles can use the same provider. Supported built-in providers are Codex, Claude Code, Junie, Antigravity, and a configurable custom CLI command.
 
@@ -23,7 +23,7 @@ python -m pip install -e .
 For a global isolated installation, publish the package to PyPI and install with `pipx install baton-agents`. Until a public release is published, install from a Git repository URL:
 
 ```bash
-pipx install 'git+https://github.com/VKongkin/baton.git'
+pipx install 'git+https://github.com/<OWNER>/<REPOSITORY>.git'
 ```
 
 Baton requires Python 3.9+ and Git. Agent CLIs must be installed and authenticated separately.
@@ -41,7 +41,7 @@ baton status
 baton log -f
 ```
 
-Use `baton setup --global` to configure personal defaults in `~/.config/baton/config.json`. Project settings live in `agents/config.json` and override global settings. Existing files are not overwritten by `baton init` unless `--force` is explicitly supplied.
+Use `baton setup --global` to configure personal defaults in `~/.config/baton/config.json`. Project settings live in `agents/config.json` and override global settings. When a new project config is created, it inherits global role/provider choices. Existing files are not overwritten by `baton init` unless `--force` is explicitly supplied.
 
 ## Configuration
 
@@ -84,7 +84,7 @@ Custom commands are tokenized without a shell. Supported placeholders are `{prom
 
 ### Backward compatibility
 
-Version 1 flat settings (`codex_model`, `codex_effort`, `junie_model`, and `agy_mode`) remain accepted and are mapped to the original Director/Implementer/Reviewer defaults in memory. Baton does not rewrite old configuration files automatically. New `baton init` projects receive schema version 2.
+Version 1 flat settings (`codex_model`, `codex_effort`, `junie_model`, and `agy_mode`) remain accepted and are mapped to the original Director/Implementer/Reviewer defaults in memory. Baton does not rewrite old configuration files automatically. New `baton init` projects receive schema version 2 and inherit role/provider choices from `~/.config/baton/config.json` when present.
 
 Configuration precedence is:
 

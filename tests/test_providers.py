@@ -24,6 +24,12 @@ class ProviderCommandTests(unittest.TestCase):
                          ["script", "-q", "/dev/null", "junie"])
         self.assertEqual(providers.build_command(self.cfg, "reviewer", "hello")[:2], ["agy", "-p"])
 
+    def test_antigravity_can_be_selected_as_implementer_without_junie_dispatch(self):
+        self.cfg["roles"]["implementer"]["provider"] = "antigravity"
+        command = providers.build_command(self.cfg, "implementer", "do work", repo="/repo")
+        self.assertEqual(command[0], "agy")
+        self.assertNotIn("junie", command)
+
     def test_one_provider_can_fill_all_three_roles(self):
         for role in ("director", "implementer", "reviewer"):
             self.cfg["roles"][role]["provider"] = "claude"

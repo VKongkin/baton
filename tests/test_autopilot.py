@@ -136,7 +136,7 @@ class CompletionEvidenceTests(unittest.TestCase):
         decision = {"completion_kind": "investigation", "deliverables": ["agents/handoff/005-antigravity-result.md"]}
         state = {"change": 0, "review": 5, "verdict": "FAIL"}
         blockers, _ = autopilot.validate_deliverables(decision, {}, state)
-        self.assertTrue(any("Antigravity PASS" in issue for issue in blockers))
+        self.assertTrue(any("Reviewer PASS" in issue for issue in blockers))
 
     def test_repository_update_requires_changed_repo_artifact(self):
         docs = self.root / "docs"
@@ -165,7 +165,7 @@ class CompletionEvidenceTests(unittest.TestCase):
         decision = {"completion_kind": "investigation", "deliverables": ["agents/handoff/005-antigravity-result.md"]}
         state = {"change": 6, "review": 5, "verdict": "PASS"}
         blockers, _ = autopilot.validate_deliverables(decision, {}, state)
-        self.assertTrue(any("after the latest Junie change" in issue for issue in blockers))
+        self.assertTrue(any("after the latest Implementer change" in issue for issue in blockers))
 
 
 class JobEvidenceTests(unittest.TestCase):
@@ -224,7 +224,7 @@ class JobEvidenceTests(unittest.TestCase):
 {"next":"done","task":"","actions":[],"risk":"low","done_summary":"ok","completion_kind":"investigation","deliverables":["agents/handoff/x.md"]}
 ```"""
         cfg = {"decision_retries": 2}
-        check = lambda d: ["already reviewed"] if d["next"] == "antigravity" else []
+        check = lambda d: ["already reviewed"] if d["next"] == "reviewer" else []
         with patch.object(autopilot, "codex_cmd", side_effect=lambda _c, _o, prompt: ["codex", prompt]), \
                 patch.object(autopilot, "call", side_effect=[review, done]) as mocked_call:
             result = autopilot.decide(cfg, 1, "goal", [], "", extra_check=check)

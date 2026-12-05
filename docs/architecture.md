@@ -8,7 +8,7 @@ Baton separates orchestration responsibilities from CLI vendors.
 - `templates/`: starter project protocol, schema-v2 configuration, and role prompt templates.
 - `agents/roles/*.md` in a target project: user-customizable role instructions, loaded on each run.
 
-The mandatory roles are `director`, `implementer`, and `reviewer`. Existing workflow decision values (`junie` and `antigravity`) remain internal compatibility labels for Implementer and Reviewer so prior ledger/evidence parsing remains valid. The provider assigned to each role is independent of those labels.
+The mandatory roles are `director`, `implementer`, and `reviewer`. The orchestration uses role names (`implementer` and `reviewer`) internally. Legacy Director decisions using `junie` or `antigravity` are normalized at the decision boundary. Evidence files record both the logical role and the selected provider, while older evidence remains readable.
 
 ## Execution flow
 

@@ -5,7 +5,7 @@
 - **Implementer.** Performs only the task in its handoff file and reports exact files/tests/results.
 - **Reviewer.** Independently investigates and reviews actual changes/evidence. Must not edit source or project files.
 
-The CLI provider for each role is selected in `agents/config.json`. The same provider may serve multiple or all roles. For compatibility with existing handoff records, the runner still accepts the legacy decision values `junie` (Implementer) and `antigravity` (Reviewer); new decisions should use `implementer` and `reviewer`.
+The CLI provider for each role is selected independently in `agents/config.json`; a single provider may serve all three roles. Roles are logical responsibilities, not vendor names. New Director decisions must use `implementer` or `reviewer`. Baton also accepts legacy `junie` and `antigravity` decision values and normalizes them to those roles.
 
 ## Global safety rules
 - Never reset, clean, stash, amend, stage, commit, push, deploy, or access staging/production.

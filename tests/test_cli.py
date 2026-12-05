@@ -30,6 +30,24 @@ class InitTests(unittest.TestCase):
         cli.ensure_init(root, force=True, say=lambda *_: None)
         self.assertIn("Agent Protocol", (root / "agents" / "PROTOCOL.md").read_text())
 
+
+    def test_init_seeds_project_roles_from_global_config(self):
+        root = make_repo()
+        global_cfg = root / "global.json"
+        global_cfg.write_text(json.dumps({
+            "config_version": 2,
+            "roles": {
+                "director": {"provider": "codex"},
+                "implementer": {"provider": "antigravity"},
+                "reviewer": {"provider": "claude"}
+            }
+        }))
+        with patch.dict(os.environ, {"BATON_USER_CONFIG": str(global_cfg)}):
+            cli.ensure_init(root, say=lambda *_: None)
+        project_cfg = json.loads((root / "agents" / "config.json").read_text())
+        self.assertEqual(project_cfg["roles"]["implementer"]["provider"], "antigravity")
+        self.assertEqual(project_cfg["roles"]["reviewer"]["provider"], "claude")
+
     def test_template_config_is_valid_json_with_safe_defaults(self):
         cfg = json.loads(cli.template("config.json"))
         self.assertIsNone(cfg["test_cmd"])

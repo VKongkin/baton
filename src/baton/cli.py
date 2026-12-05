@@ -14,7 +14,7 @@ from . import __version__
 HELP = f"""baton {__version__} - configure a Director, Implementer and Reviewer team.
 
 Run it inside any git repository (any subfolder works):
-  baton init                      create agents/PROTOCOL.md and agents/config.json (never overwrites)
+  baton init                      create project files (inherits global role/provider choices; never overwrites)
   baton setup [--global]          configure the three required agent roles interactively
   baton config show|validate      inspect or validate effective configuration
   baton providers list            list built-in provider adapters
@@ -83,7 +83,19 @@ def ensure_init(root, force=False, say=print):
     for name, target in targets:
         if force or not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(template(name), encoding="utf-8")
+            if name == "config.json":
+                # Seed a new project with global provider/role choices rather than hardcoded vendor defaults.
+                from . import autopilot
+                effective_global = autopilot.load_cfg(include_project=False)
+                project_seed = {
+                    "config_version": 2,
+                    "roles": effective_global["roles"],
+                    "providers": effective_global["providers"],
+                }
+                content = json.dumps(project_seed, indent=2) + "\n"
+            else:
+                content = template(name)
+            target.write_text(content, encoding="utf-8")
             created.append(f"agents/{name}")
     add_git_excludes(root)
     if created:

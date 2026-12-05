@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-baton engine: Codex DIRECTS, Junie IMPLEMENTS, Antigravity REVIEWS/INVESTIGATES.
+baton engine: a configured Director plans, an Implementer changes files, and a Reviewer verifies.
 
-Codex (read-only) picks the next step every time: which agent, what task, how risky.
-The script (not the AI) enforces the guardrails, and only interrupts you for real escalations.
+The provider for each role is selected independently in configuration. The script (not the AI)
+enforces repository guardrails and only interrupts for real escalations.
 
 Use the `baton` command (see `baton --help`). This runner never stages or commits.
 Exit codes: 0 done | 2 hard stop (HEAD/branch/index changed) | 3 waiting for human | 4 budget exhausted | 5 invalid decisions
@@ -421,15 +421,16 @@ class Tracker:
                           f"baton watch"), flush=True)
         self.write_status()
 
-    def decision(self, step, d):
+    def decision(self, step, d, provider=None):
         self.run_i += 1
         prefix = f"[{self.run_i:02d}/{self.max_steps} {int((time.time() - self.t0) // 60)}m] "
         self.indent = len(prefix)
         txt = (d.get("reason") or d.get("task", "")).strip().replace("\n", " ")
         self.cur_reason = txt
-        self.out(prefix + self.c("36", f"{self.ic['go']} {d['next']:<11}") + " " + clip(txt, 78)
+        identity = f"{provider} / {d['next']}" if provider else d["next"]
+        self.out(prefix + self.c("36", f"{self.ic['go']} {identity:<22}") + " " + clip(txt, 78)
                  + self.c("2", f"  risk {d['risk']}"))
-        self.recent.append(f"step {step}: {d['next']} - {txt[:70]}")
+        self.recent.append(f"step {step}: {identity} - {txt[:70]}")
         self.write_status()
 
     def set_tests(self, ok, tail):
@@ -439,7 +440,7 @@ class Tracker:
         n = re.findall(r"Ran (\d+) tests?|Tests run: (\d+)", tail or "")
         self.tests_n = next((a or b for a, b in reversed(n)), None)
 
-    def step_done(self, agent, secs, ok, touched, verdict, note, warns):
+    def step_done(self, agent, secs, ok, touched, verdict, note, warns, provider=None):
         self.files.update(p for p in touched if not p.startswith("agents/"))
         if not ok:
             self.counts["failures"] += 1
@@ -451,16 +452,17 @@ class Tracker:
         icon = self.c("32", self.ic["ok"]) if ok and not warns else (
             self.c("33", self.ic["warn"]) if ok else self.c("31", self.ic["fail"]))
         parts = [f"{icon} {fmt_dur(secs)}"]
-        if agent == "antigravity" and verdict:
+        if agent == "reviewer" and verdict:
             parts.append("verdict " + self.paint_review(verdict))
-        elif agent == "junie":
+        elif agent == "implementer":
             parts.append(f"{len(touched)} file(s) changed" if touched else "no file changes")
         if self.tests:
             parts.append("tests " + self.c("32" if self.tests == "PASS" else "31", self.tests_txt()))
         parts.append("review " + self.paint_review(self.review_state()))
         parts.append(self.paint_health(self.health()))
         self.out(" " * self.indent + " \u00b7 ".join(parts))
-        plain = f"step {self.run_i}: {agent} {'ok' if ok else 'FAILED'} {fmt_dur(secs)}"
+        identity = f"{provider} / {agent}" if provider else agent
+        plain = f"step {self.run_i}: {identity} {'ok' if ok else 'FAILED'} {fmt_dur(secs)}"
         self.recent.append(plain + (f" ({verdict})" if verdict else ""))
         if not ok and note:
             self.out(" " * self.indent + self.c("31", f"{self.ic['fail']} {clip(note, 110)}"), "always")
@@ -807,9 +809,11 @@ def decide(cfg, step, goal, notes, sys_note, extra_check=None):
         except AgentError as e:
             raise DecisionError(f"{providers.provider_label(cfg, 'director')} director failed: {e}") from e
         d = parse_decision(raw)
-        # Accept v1 decision values while using role names in the v2 prompt/schema.
+        # Accept legacy vendor-named decisions, but normalize immediately to logical roles.
         if isinstance(d, dict):
-            d["next"] = {"implementer": "junie", "reviewer": "antigravity"}.get(d.get("next"), d.get("next"))
+            d["next"] = {"junie": "implementer", "antigravity": "reviewer"}.get(
+                d.get("next"), d.get("next")
+            )
         issues = decision_issues(d)
         if not issues and extra_check:
             issues = extra_check(d) or []
@@ -887,30 +891,37 @@ def reconstruct_state():
             continue
         step_no = int(m.group(1))
         body = f.read_text(errors="replace")
-        agent_m = re.search(r"\((junie|antigravity)\)", body.splitlines()[0] if body else "")
-        if not agent_m:
+        header = body.splitlines()[0] if body else ""
+        role_m = re.search(r"\brole=(implementer|reviewer)\b", header)
+        legacy_m = re.search(r"\((junie|antigravity)\)", header)
+        role = role_m.group(1) if role_m else (
+            {"junie": "implementer", "antigravity": "reviewer"}.get(legacy_m.group(1))
+            if legacy_m else None
+        )
+        if role not in {"implementer", "reviewer"}:
             continue
-        agent = agent_m.group(1)
         touched = any(re.match(r"^(Added|Modified|Removed): (?!none$).+", line) for line in body.splitlines())
-        if agent == "junie" and touched:
+        if role == "implementer" and touched:
             state["change"] = step_no
-        if agent == "antigravity":
+        if role == "reviewer":
             vm = re.search(r"^Verdict: (PASS|FAIL|BLOCKED|UNKNOWN)$", body, re.M)
             if vm:
                 state["review"], state["verdict"] = step_no, vm.group(1)
-                result = HANDOFF / f"{step_no:03d}-antigravity-result.md"
+                result = HANDOFF / f"{step_no:03d}-reviewer-result.md"
+                if not result.exists():
+                    result = HANDOFF / f"{step_no:03d}-antigravity-result.md"
                 if result.exists():
                     last_review = result.read_text(errors="replace")
     return state, last_review
 
 
 def job_changed_files():
-    """Files Junie changed in any step of this job, read from the script-written evidence files.
-    Lets a --continue run (or a run that only reviews) finish work that was built in earlier steps."""
+    """Files the Implementer changed in any step of this job, read from script-written evidence.
+    Lets a --continue run (or a run that only reviews) finish work built in earlier steps."""
     files = set()
     for f in HANDOFF.glob("*-evidence.md"):
         lines = f.read_text(errors="replace").splitlines()
-        if not lines or "(junie)" not in lines[0]:
+        if not lines or not ("role=implementer" in lines[0] or "(junie)" in lines[0]):
             continue
         for line in lines:
             m = re.match(r"^(?:Added|Modified): (\[.*\])$", line)
@@ -953,9 +964,9 @@ def validate_deliverables(d, initial, state):
                 blockers.append("repository_update requires at least one declared repository deliverable changed during this run")
 
     if not state.get("review") or state.get("verdict") != "PASS":
-        blockers.append("completion requires a recorded Antigravity PASS")
+        blockers.append("completion requires a recorded Reviewer PASS")
     if state.get("review", 0) <= state.get("change", 0):
-        blockers.append("Antigravity PASS must occur after the latest Junie change")
+        blockers.append("Reviewer PASS must occur after the latest Implementer change")
     return blockers, resolved
 
 
@@ -1010,11 +1021,12 @@ def main():
     last_agent = [None]
 
     def redundant_review(d):
-        if (d.get("next") == "antigravity" and st["change"] > 0 and st["verdict"] == "PASS"
-                and st["review"] > st["change"] and last_agent[0] == "antigravity"):
-            return [f"Antigravity already returned PASS at step {st['review']} and nothing changed since; do not "
-                    "review again. Choose done (repository_update with deliverables Junie changed in this job, or "
-                    "investigation with the latest handoff result) or send Junie for a concrete remaining change"]
+        if (d.get("next") == "reviewer" and st["change"] > 0 and st["verdict"] == "PASS"
+                and st["review"] > st["change"] and last_agent[0] == "reviewer"):
+            return [f"Reviewer already returned PASS at step {st['review']} and nothing changed since; do not "
+                    "review again. Choose done (repository_update with deliverables changed by the Implementer "
+                    "in this job, or investigation with the latest handoff result) or assign the Implementer "
+                    "a concrete remaining change"]
         return []
 
     for _ in range(cfg["max_steps"]):
@@ -1032,7 +1044,8 @@ def main():
         sys_note = ""
         ledger(f"\n## Step {step}: director -> {d['next']} (risk {d['risk']}, actions {d['actions']})\n"
                f"{d.get('reason', '')}")
-        TRK.decision(step, d)
+        selected_provider = providers.provider_for(cfg, d["next"]) if d["next"] in {"implementer", "reviewer"} else None
+        TRK.decision(step, d, selected_provider)
 
         if d["next"] == "human":
             q = d.get("human_question") or "Codex requested a human decision"
@@ -1048,7 +1061,7 @@ def main():
             if blockers:
                 sys_note = ("Completion evidence was rejected; choose the next bounded task or correct the deliverables: "
                             + "; ".join(blockers)
-                            + ". If the work already exists and was reviewed, declare deliverables Junie changed earlier in "
+                            + ". If the work already exists and was reviewed, declare deliverables the Implementer changed earlier in "
                               "this job. Do not request more reviews when a PASS already follows the last change.")
                 ledger(f"DONE REJECTED: {sys_note}")
                 TRK.warn("completion rejected: " + blockers[0], "rejections")
@@ -1071,29 +1084,31 @@ def main():
             seen.clear()
             continue
 
-        tag, agent = f"{step:03d}", d["next"]
-        task_f, res_f, ev_f = (HANDOFF / f"{tag}-{agent}-task.md", HANDOFF / f"{tag}-{agent}-result.md",
+        tag, role = f"{step:03d}", d["next"]
+        provider = providers.provider_for(cfg, role)
+        task_f, res_f, ev_f = (HANDOFF / f"{tag}-{role}-task.md", HANDOFF / f"{tag}-{role}-result.md",
                                HANDOFF / f"{tag}-evidence.md")
         task_f.write_text(d["task"])
         head0, index0, before = head_state(), index_state(), snapshot({rel(res_f)})
         if index0 != start_index:
             sys.exit("HARD STOP: Git index changed before agent invocation; refusing to run.")
         tgz = backup(cfg, step)
-        if agent == "junie":
-            prompt = (f"{RULES}\n{role_instructions('implementer')}\nYou are the implementer ({providers.provider_label(cfg, 'implementer')}). "
-                      f"Read agents/PROTOCOL.md and {rel(task_f)}. Do exactly that task and nothing else. "
+        if role == "implementer":
+            prompt = (f"{RULES}\n{role_instructions('implementer')}\nYou are the Implementer running on provider "
+                      f"{provider}. Read agents/PROTOCOL.md and {rel(task_f)}. Do exactly that task and nothing else. "
                       f"When finished, write a report to {rel(res_f)} with sections: Summary, Files changed, "
                       f"Tests run and exact output, What I did NOT do, Risks.")
-            cmd, chk = junie_cmd(cfg, prompt, res_f), False
         else:
-            prompt = (f"{RULES}\n{role_instructions('reviewer')}\nYou are the reviewer/investigator ({providers.provider_label(cfg, 'reviewer')}). DO NOT edit any files. Read agents/PROTOCOL.md "
-                      f"and {rel(task_f)}, then inspect git status, git diff and the files involved, and the latest "
-                      f"files in agents/handoff/. Report findings by severity (blocker/major/minor) with file paths "
-                      f"and evidence. Your final line must be exactly VERDICT: PASS, VERDICT: FAIL or VERDICT: BLOCKED.")
-            cmd, chk = agy_cmd(cfg, prompt, res_f), True
+            prompt = (f"{RULES}\n{role_instructions('reviewer')}\nYou are the Reviewer running on provider "
+                      f"{provider}. DO NOT edit any files. Read agents/PROTOCOL.md and {rel(task_f)}, then inspect "
+                      f"git status, git diff and the files involved, and the latest files in agents/handoff/. "
+                      f"Report findings by severity (blocker/major/minor) with file paths and evidence. "
+                      f"Your final line must be exactly VERDICT: PASS, VERDICT: FAIL or VERDICT: BLOCKED.")
+        cmd = providers.build_command(cfg, role, prompt, res_f, REPO)
+        check_denied = role == "reviewer" and provider == "antigravity"
         t_step, err_msg = time.time(), None
         try:
-            out, ok = call(cfg, agent.capitalize(), cmd, res_f, chk), True
+            out, ok = call(cfg, f"{provider} ({role})", cmd, res_f, check_denied), True
         except AgentTimeout as e:
             notify("HARD STOP: agent timed out")
             ledger(f"HARD STOP: {e}")
@@ -1115,13 +1130,13 @@ def main():
 
         added, changed, removed = diff_snap(before, snapshot({rel(res_f)}))
         touched, ev, warns = added + changed + removed, [], []
-        if agent == "antigravity" and touched:
+        if role == "reviewer" and touched:
             restore(tgz, before, touched)
             ev.append(f"Reviewer modified files and they were REVERTED: {touched}")
             warns.append((f"reviewer edited {len(touched)} file(s); reverted", "reverts"))
             sys_note += "The reviewer modified files; the script reverted them. Reviewer must stay read-only. "
             touched, ok = [], False
-        if agent == "junie":
+        if role == "implementer":
             viol = [p for p in touched if protected(cfg, p)]
             if viol:
                 restore(tgz, before, viol)
@@ -1132,7 +1147,7 @@ def main():
                 ok = False
             if len(touched) > cfg["max_files_per_step"]:
                 notes.append(escalate(cfg, [f"{len(touched)} files changed in one step"],
-                                      f"Junie changed {len(touched)} files (limit {cfg['max_files_per_step']}). "
+                                      f"The Implementer changed {len(touched)} files (limit {cfg['max_files_per_step']}). "
                                       f"Keep the changes?", goal))
             if touched:
                 st["change"] = step
@@ -1144,24 +1159,24 @@ def main():
                     ok = False
                     sys_note += "Configured test command failed; resolve it before proceeding. "
         verdict = None
-        if agent == "antigravity" and ok:
+        if role == "reviewer" and ok:
             v = re.findall(r"VERDICT:\s*(PASS|FAIL|BLOCKED)", out)
             verdict = v[-1] if v else "UNKNOWN"
             st["review"], st["verdict"], last_review = step, verdict, out
 
-        ev_f.write_text(f"# Evidence for step {step} ({agent}), measured by the script\n"
+        ev_f.write_text(f"# Evidence for step {step} (role={role}, provider={provider}), measured by the script\n"
                         f"Agent run ok: {ok}\nAdded: {added or 'none'}\nModified: {changed or 'none'}\n"
                         f"Removed: {removed or 'none'}\nVerdict: {verdict}\n" + "\n".join(ev) + "\n")
-        ledger(f"- {agent}: ok={ok}, changed={touched or 'none'}, verdict={verdict}, "
+        ledger(f"- {provider} ({role}): ok={ok}, changed={touched or 'none'}, verdict={verdict}, "
                f"{'; '.join(e.splitlines()[0] for e in ev)}\n  result: {out[:300].strip()!r}")
 
-        TRK.step_done(agent, time.time() - t_step, ok, touched, verdict, err_msg, warns)
-        last_agent[0] = agent
+        TRK.step_done(role, time.time() - t_step, ok, touched, verdict, err_msg, warns, provider=provider)
+        last_agent[0] = role
         for e in ev:
             TRK.verbose("      " + e.splitlines()[0])
         q = human_question(out) if ok else None
         if q:
-            notes.append(escalate(cfg, [f"{agent} asked for a decision"], q, job_goal))
+            notes.append(escalate(cfg, [f"{provider} ({role}) asked for a decision"], q, job_goal))
         fails = 0 if ok else fails + 1
         if fails >= cfg["max_failures_in_row"]:
             notes.append(escalate(cfg, [f"{fails} failed steps in a row"],
