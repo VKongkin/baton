@@ -36,6 +36,7 @@ baton init
 baton setup                 # choose a provider for each role
 baton config validate
 baton doctor
+baton run --dry-run "Build a REST API"  # preview providers and CLI commands
 baton run "Build a REST API"
 baton status
 baton log -f
@@ -102,6 +103,7 @@ baton providers list         List built-in adapters
 baton doctor [--probe]       Check selected CLIs; --probe invokes each role
 baton init [--force]         Initialize project files
 baton run "goal"             Start an orchestration run
+baton run --dry-run "goal"   Preview providers, commands, models and access modes without running agents
 baton continue "instruction" Continue a waiting or existing run
 baton status                 Show current status
 baton watch                  Live status view

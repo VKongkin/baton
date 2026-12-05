@@ -155,7 +155,8 @@ class FinishReportTests(unittest.TestCase):
                    patch.object(autopilot, "HANDOFF", ag / "handoff"), patch.object(autopilot, "TRK", trk),
                    patch.object(autopilot, "RUN_LOG", ag / "RUN.log"),
                    patch.object(autopilot, "STATUS_JSON", ag / "STATUS.json"),
-                   patch.object(autopilot, "STATUS_TXT", ag / "STATUS.txt")]
+                   patch.object(autopilot, "STATUS_TXT", ag / "STATUS.txt"),
+                   patch.object(autopilot, "notify")]
         for p in patches:
             p.start()
         try:
@@ -167,3 +168,82 @@ class FinishReportTests(unittest.TestCase):
         report = (ag / "FINAL_REPORT.md").read_text()
         self.assertIn("Goal: Build the thing", report)
         self.assertEqual(trk.state, "done")
+
+
+class DryRunTests(unittest.TestCase):
+    def test_dry_run_previews_configured_roles_without_initializing_or_launching_agents(self):
+        root = make_repo()
+        (root / "agents").mkdir()
+        (root / "agents" / "config.json").write_text(json.dumps({
+            "config_version": 2,
+            "roles": {
+                "director": {"provider": "codex", "model": "o3-mini", "access": "read-only"},
+                "implementer": {"provider": "antigravity", "model": None, "access": "read-write"},
+                "reviewer": {"provider": "claude", "model": "sonnet", "access": "read-only"}
+            }
+        }))
+        output = []
+        with patch.object(cli, "require_root", return_value=root), \
+             patch.object(autopilot, "AG", root / "agents"), \
+             patch.object(cli, "ensure_init", side_effect=AssertionError("dry-run must not init")), \
+             patch("builtins.print", side_effect=lambda *a, **k: output.append(" ".join(map(str, a)))), \
+             patch("shutil.which", side_effect=lambda name: f"/usr/bin/{name}"), \
+             patch.object(sys, "argv", ["baton"]):
+            result = cli.cmd_run(["--dry-run", "build a page"])
+        rendered = "\n".join(output)
+        self.assertEqual(result, 0)
+        self.assertIn("DIRECTOR", rendered)
+        self.assertIn("IMPLEMENTER", rendered)
+        self.assertIn("REVIEWER", rendered)
+        self.assertIn("antigravity", rendered)
+        self.assertIn("agy", rendered)
+        self.assertIn("claude", rendered)
+        self.assertIn("sonnet", rendered)
+        self.assertIn("No agents will be launched", rendered)
+        self.assertFalse((root / "agents" / "PROTOCOL.md").exists())
+
+    def test_dry_run_reports_missing_provider_executable(self):
+        root = make_repo()
+        (root / "agents").mkdir()
+        (root / "agents" / "config.json").write_text(json.dumps({
+            "roles": {
+                "director": {"provider": "codex"},
+                "implementer": {"provider": "junie"},
+                "reviewer": {"provider": "antigravity"}
+            }
+        }))
+        output = []
+        with patch.object(cli, "require_root", return_value=root), \
+             patch.object(autopilot, "AG", root / "agents"), \
+             patch("builtins.print", side_effect=lambda *a, **k: output.append(" ".join(map(str, a)))), \
+             patch("shutil.which", return_value=None):
+            result = cli.cmd_run(["--dry-run", "check"])
+        self.assertEqual(result, 1)
+        self.assertIn("NOT FOUND", "\n".join(output))
+
+    def test_dry_run_reports_custom_provider_without_command_as_configuration_error(self):
+        root = make_repo()
+        (root / "agents").mkdir()
+        (root / "agents" / "config.json").write_text(json.dumps({
+            "roles": {
+                "director": {"provider": "codex"},
+                "implementer": {"provider": "custom"},
+                "reviewer": {"provider": "claude"}
+            },
+            "providers": {"custom": {"enabled": True}}
+        }))
+        output = []
+        with patch.object(cli, "require_root", return_value=root), \
+             patch.object(autopilot, "AG", root / "agents"), \
+             patch("builtins.print", side_effect=lambda *a, **k: output.append(" ".join(map(str, a)))), \
+             patch("shutil.which", return_value="/usr/bin/fake"):
+            result = cli.cmd_run(["--dry-run", "check custom provider"])
+        rendered = "\n".join(output)
+        self.assertEqual(result, 1)
+        self.assertIn("Configuration:     ERROR", rendered)
+        self.assertIn("custom provider requires", rendered)
+
+    def test_read_goal_accepts_dry_run_flag(self):
+        goal, flags = cli.read_goal(["--dry-run", "show", "plan"])
+        self.assertEqual(goal, "show plan")
+        self.assertIn("--dry-run", flags)

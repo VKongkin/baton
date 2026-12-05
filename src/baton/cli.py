@@ -3,6 +3,7 @@ import json
 import os
 import pathlib
 import shutil
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -18,7 +19,8 @@ Run it inside any git repository (any subfolder works):
   baton setup [--global]          configure the three required agent roles interactively
   baton config show|validate      inspect or validate effective configuration
   baton providers list            list built-in provider adapters
-  baton run "goal"                start a new job            (or: baton run -f goal.txt, or: baton run -)
+  baton run "goal"                start a new job (or: -f goal.txt, or -)
+  baton run --dry-run "goal"      preview all role providers/commands without executing
   baton continue "instruction"    keep the ledger and carry on / answer a waiting question
   baton status                    one-shot status (use from a second terminal tab)
   baton watch                     live status, refreshes every 3s, stops when the run ends
@@ -31,7 +33,7 @@ Personal defaults (model names, etc.): ~/.config/baton/config.json. Per project:
 baton never stages or commits anything.
 """
 
-RUN_FLAGS = {"--no-wait", "--quiet", "--verbose"}
+RUN_FLAGS = {"--no-wait", "--quiet", "--verbose", "--dry-run"}
 GENERATED = ["agents/handoff/", "agents/backups/", "agents/archive/", "agents/STATUS.json", "agents/STATUS.json.tmp",
              "agents/STATUS.txt", "agents/RUN.log", "agents/LEDGER.md", "agents/FINAL_REPORT.md",
              "agents/ESCALATION.md"]
@@ -135,12 +137,98 @@ def read_goal(args):
     return goal, flags
 
 
+def _display_role_preview(cfg, role, goal, repo, autopilot, providers):
+    role_cfg = cfg["roles"][role]
+    provider = providers.provider_for(cfg, role)
+    access = role_cfg.get("access") or ("read-write" if role == "implementer" else "read-only")
+    model = role_cfg.get("model")
+    marker = f"[BATON DRY-RUN: {role} prompt omitted]"
+    output = repo / "agents" / "handoff" / f"000-{role}-result.md"
+    try:
+        command = providers.build_command(cfg, role, marker, output, repo)
+        # Resolve the provider executable, not wrapper utilities such as `script`.
+        configured_command = providers.provider_command(cfg, provider)
+        executable = shlex.split(configured_command)[0]
+    except (ValueError, TypeError, IndexError) as exc:
+        print(f"\n[{role.upper()}]")
+        print(f"  Provider:          {provider}")
+        print(f"  Configuration:     ERROR — {exc}")
+        return None
+    executable_path = shutil.which(executable) if executable else None
+
+    if provider == "codex":
+        cli_mode = "sandbox=read-only" if access == "read-only" else "sandbox=workspace-write"
+        model = model or cfg.get("codex_model")
+        if role_cfg.get("effort") or cfg.get("codex_effort"):
+            cli_mode += f", reasoning-effort={role_cfg.get('effort') or cfg.get('codex_effort')}"
+    elif provider == "claude":
+        cli_mode = "--permission-mode plan" if access == "read-only" else "--permission-mode acceptEdits"
+    elif provider == "antigravity":
+        mode = role_cfg.get("mode") or cfg.get("agy_mode")
+        cli_mode = f"--mode {mode}" if mode else "provider mode not explicitly configured"
+    elif provider == "junie":
+        cli_mode = "no explicit access-mode flag in Baton adapter"
+        model = model or cfg.get("junie_model")
+    else:
+        cli_mode = "custom command; access enforcement depends on the configured CLI"
+
+    safe_command = [part.replace(marker, f"<{role} prompt omitted>") for part in command]
+    print(f"\n[{role.upper()}]")
+    print(f"  Provider:          {provider}")
+    print(f"  Executable:        {executable} ({executable_path or 'NOT FOUND on PATH'})")
+    print(f"  Model:             {model or 'CLI default'}")
+    print(f"  Configured access: {access}")
+    print(f"  CLI mode:          {cli_mode}")
+    print(f"  Command:           {shlex.join(safe_command)}")
+    if access == "read-only" and provider in {"junie", "custom", "antigravity"}:
+        print("  Note:              read-only is configured in Baton; this adapter does not declare a native read-only flag.")
+    return executable
+
+
+def cmd_dry_run(goal, root):
+    """Show the resolved three-role execution plan without writing or launching agents."""
+    from . import autopilot, providers
+    cfg = autopilot.load_cfg()
+    print(f"Baton {__version__} — dry-run execution preview")
+    print(f"Repository: {root}")
+    print(f"Goal:       {goal}")
+    print("No agents will be launched. No project files will be created or changed.")
+    resolved = {}
+    for role in ("director", "implementer", "reviewer"):
+        resolved[role] = _display_role_preview(cfg, role, goal, root, autopilot, providers)
+
+    invalid = [role for role, executable in resolved.items() if executable is None]
+    missing = []
+    for role, executable in resolved.items():
+        if executable and not shutil.which(executable):
+            provider = providers.provider_for(cfg, role)
+            missing.append(f"{role}: {provider} executable {executable!r} not found")
+    print("\nPreflight:")
+    if invalid:
+        print("  ERROR — one or more role configurations could not produce a command:")
+        for role in invalid:
+            print(f"    - {role}: inspect the configuration error above")
+    if missing:
+        print("  WARNING — one or more configured executables are unavailable:")
+        for item in missing:
+            print(f"    - {item}")
+        print("  Install the missing CLI or correct its providers.<name>.command setting.")
+    if invalid or missing:
+        return 1
+    print("  All configured provider executables were found on PATH.")
+    print("  Authentication was not tested; use `baton doctor --probe` for live probes.")
+    return 0
+
+
 def cmd_run(args, cont=False):
     goal, flags = read_goal(args)
     root = require_root()
+    if "--dry-run" in flags:
+        return cmd_dry_run(goal, root)
     ensure_init(root)
     from . import autopilot
-    sys.argv = ["baton", *(["--continue"] if cont else []), *flags, goal]
+    sys.argv = ["baton", *(["--continue"] if cont else []),
+                *[flag for flag in flags if flag != "--dry-run"], goal]
     autopilot.entry()
     return 0
 

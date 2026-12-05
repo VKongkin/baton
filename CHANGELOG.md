@@ -1,6 +1,4 @@
-# Changelog
-
-## 0.2.1
+# Changelog\n\n## 0.2.2\n- Add `baton run --dry-run` to preview all configured role providers, commands, models, access policies, CLI modes, and executable availability without launching agents or initializing project files.\n- Keep normal execution behavior unchanged.\n\n## 0.2.1
 
 - Decouple orchestration role identity from CLI provider identity throughout execution.
 - Dispatch Implementer and Reviewer through the provider selected for each role.
