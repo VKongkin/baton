@@ -1,0 +1,46 @@
+{
+  "_comment": "Baton configuration v2. The three roles are mandatory; providers may be reused. Personal settings can live in ~/.config/baton/config.json. Existing v1 flat configs remain supported.",
+  "config_version": 2,
+  "roles": {
+    "director": {
+      "provider": "codex",
+      "model": "gpt-6-luna",
+      "effort": "medium",
+      "access": "read-only"
+    },
+    "implementer": {
+      "provider": "junie",
+      "model": null,
+      "access": "read-write"
+    },
+    "reviewer": {
+      "provider": "antigravity",
+      "model": null,
+      "mode": null,
+      "access": "read-only"
+    }
+  },
+  "providers": {
+    "codex": {"command": "codex", "enabled": true},
+    "claude": {"command": "claude", "enabled": true},
+    "junie": {"command": "junie", "enabled": true},
+    "antigravity": {"command": "agy", "enabled": true},
+    "custom": {"command": "", "enabled": true}
+  },
+  "test_cmd": null,
+  "test_timeout_min": 30,
+  "decision_retries": 2,
+  "max_done_rejections": 2,
+  "protected_paths": [
+    ".env*", "*.env", "*secret*", "*credential*", "*migrate_*.sql",
+    "database/migrate_*", "*CvPrivacyMigration*", ".git/*", ".idea/*", ".junie/*",
+    "agents/autopilot.py", "agents/orchestrate.py", "agents/config.json", "agents/PROTOCOL.md"
+  ],
+  "max_steps": 12,
+  "max_minutes": 120,
+  "max_files_per_step": 15,
+  "max_failures_in_row": 2,
+  "agent_timeout_min": 45,
+  "keep_backups": 6,
+  "on_escalate": "wait"
+}

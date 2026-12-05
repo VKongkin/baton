@@ -1,0 +1,151 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from baton import autopilot, cli  # noqa: E402
+
+
+def make_repo():
+    d = Path(tempfile.mkdtemp())
+    subprocess.run(["git", "init", "-q"], cwd=d, check=True)
+    return d
+
+
+class InitTests(unittest.TestCase):
+    def test_init_creates_files_once_and_never_overwrites(self):
+        root = make_repo()
+        first = cli.ensure_init(root, say=lambda *_: None)
+        self.assertEqual(sorted(first), ["agents/PROTOCOL.md", "agents/config.json",
+                                         "agents/roles/director.md", "agents/roles/implementer.md",
+                                         "agents/roles/reviewer.md"])
+        (root / "agents" / "PROTOCOL.md").write_text("my own rules")
+        self.assertEqual(cli.ensure_init(root, say=lambda *_: None), [])
+        self.assertEqual((root / "agents" / "PROTOCOL.md").read_text(), "my own rules")
+        cli.ensure_init(root, force=True, say=lambda *_: None)
+        self.assertIn("Agent Protocol", (root / "agents" / "PROTOCOL.md").read_text())
+
+    def test_template_config_is_valid_json_with_safe_defaults(self):
+        cfg = json.loads(cli.template("config.json"))
+        self.assertIsNone(cfg["test_cmd"])
+        self.assertIn("agents/config.json", cfg["protected_paths"])
+
+    def test_git_excludes_are_added_once_and_keep_protocol_visible(self):
+        root = make_repo()
+        cli.add_git_excludes(root)
+        cli.add_git_excludes(root)
+        text = (root / ".git" / "info" / "exclude").read_text()
+        self.assertEqual(text.count("agents/handoff/"), 1)
+        self.assertNotIn("agents/PROTOCOL.md", text)
+        self.assertNotIn("agents/config.json", text)
+
+
+class GoalParsingTests(unittest.TestCase):
+    def test_words_are_joined_and_flags_split_out(self):
+        goal, flags = cli.read_goal(["--no-wait", "add", "a", "health", "endpoint", "--quiet"])
+        self.assertEqual(goal, "add a health endpoint")
+        self.assertEqual(flags, ["--no-wait", "--quiet"])
+
+    def test_goal_can_come_from_a_file(self):
+        f = Path(tempfile.mkdtemp()) / "goal.txt"
+        f.write_text("  build it\nwith details \n")
+        goal, _ = cli.read_goal(["-f", str(f)])
+        self.assertEqual(goal, "build it\nwith details")
+
+    def test_empty_goal_and_unknown_option_exit(self):
+        with self.assertRaises(SystemExit):
+            cli.read_goal([])
+        with self.assertRaises(SystemExit):
+            cli.read_goal(["--bogus", "x"])
+
+
+class ConfigLayerTests(unittest.TestCase):
+    def test_project_overrides_personal_overrides_defaults(self):
+        root = make_repo()
+        (root / "agents").mkdir()
+        user = root / "user.json"
+        user.write_text(json.dumps({"codex_model": "personal-model", "max_steps": 7}))
+        (root / "agents" / "config.json").write_text(json.dumps({"max_steps": 5, "_note": "ignored"}))
+        with patch.object(autopilot, "AG", root / "agents"), patch.dict(os.environ, {"BATON_USER_CONFIG": str(user)}):
+            cfg = autopilot.load_cfg()
+        self.assertEqual(cfg["codex_model"], "personal-model")
+        self.assertEqual(cfg["max_steps"], 5)
+
+    def test_invalid_json_gives_a_clear_error(self):
+        root = make_repo()
+        (root / "agents").mkdir()
+        (root / "agents" / "config.json").write_text("{broken")
+        with patch.object(autopilot, "AG", root / "agents"), \
+                patch.dict(os.environ, {"BATON_USER_CONFIG": str(root / "none.json")}):
+            with self.assertRaises(SystemExit) as caught:
+                autopilot.load_cfg()
+        self.assertIn("not valid JSON", str(caught.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class ContinueKeepsOriginalGoalTests(unittest.TestCase):
+    def test_continue_steers_by_ledger_goal_and_adds_the_instruction_as_a_note(self):
+        root = make_repo()
+        subprocess.run(["git", "-C", str(root), "commit", "-q", "--allow-empty", "-m", "init"], check=True,
+                       env=dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="a@b",
+                                GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="a@b"))
+        ag = root / "agents"
+        (ag / "handoff").mkdir(parents=True)
+        (ag / "LEDGER.md").write_text("# Ledger\nGoal: Build the thing\nwith two lines\nStarted: now\n")
+        seen = {}
+
+        def fake_decide(cfg, step, goal, notes, sys_note, extra_check=None):
+            seen.update(goal=goal, notes=list(notes))
+            raise SystemExit(0)
+
+        patches = [patch.object(autopilot, "REPO", root), patch.object(autopilot, "AG", ag),
+                   patch.object(autopilot, "HANDOFF", ag / "handoff"), patch.object(autopilot, "LEDGER", ag / "LEDGER.md"),
+                   patch.object(autopilot, "BACKUPS", ag / "backups"), patch.object(autopilot, "decide", fake_decide),
+                   patch.object(autopilot, "TRK", autopilot.Tracker()),
+                   patch.object(autopilot, "RUN_LOG", ag / "RUN.log"),
+                   patch.object(autopilot, "STATUS_JSON", ag / "STATUS.json"),
+                   patch.object(autopilot, "STATUS_TXT", ag / "STATUS.txt"),
+                   patch.dict(os.environ, {"BATON_USER_CONFIG": str(root / "none.json")}),
+                   patch.object(sys, "argv", ["baton", "--continue", "Use MIT"])]
+        for p in patches:
+            p.start()
+        try:
+            with self.assertRaises(SystemExit):
+                autopilot.main()
+        finally:
+            for p in reversed(patches):
+                p.stop()
+        self.assertEqual(seen["goal"], "Build the thing\nwith two lines")
+        self.assertEqual(seen["notes"], ["Latest human instruction: Use MIT"])
+
+
+class FinishReportTests(unittest.TestCase):
+    def test_finish_writes_report_with_goal_and_calls_tracker(self):
+        root = make_repo()
+        ag = root / "agents"
+        (ag / "handoff").mkdir(parents=True)
+        trk = autopilot.Tracker()
+        patches = [patch.object(autopilot, "REPO", root), patch.object(autopilot, "AG", ag),
+                   patch.object(autopilot, "HANDOFF", ag / "handoff"), patch.object(autopilot, "TRK", trk),
+                   patch.object(autopilot, "RUN_LOG", ag / "RUN.log"),
+                   patch.object(autopilot, "STATUS_JSON", ag / "STATUS.json"),
+                   patch.object(autopilot, "STATUS_TXT", ag / "STATUS.txt")]
+        for p in patches:
+            p.start()
+        try:
+            (root / "new.txt").write_text("x")
+            autopilot.finish({}, "Build the thing", {}, "All built", "done", 3)
+        finally:
+            for p in reversed(patches):
+                p.stop()
+        report = (ag / "FINAL_REPORT.md").read_text()
+        self.assertIn("Goal: Build the thing", report)
+        self.assertEqual(trk.state, "done")
