@@ -243,7 +243,63 @@ class DryRunTests(unittest.TestCase):
         self.assertIn("Configuration:     ERROR", rendered)
         self.assertIn("custom provider requires", rendered)
 
+    def test_read_goal_accepts_new_flag(self):
+        goal, flags = cli.read_goal(["--new", "fresh", "start"])
+        self.assertEqual(goal, "fresh start")
+        self.assertIn("--new", flags)
+
     def test_read_goal_accepts_dry_run_flag(self):
         goal, flags = cli.read_goal(["--dry-run", "show", "plan"])
         self.assertEqual(goal, "show plan")
         self.assertIn("--dry-run", flags)
+
+
+class JobCommandTests(unittest.TestCase):
+    def setUp(self):
+        self.root = make_repo()
+        (self.root / "agents").mkdir()
+        self.patches = [patch.object(cli, "require_root", return_value=self.root),
+                        patch.object(autopilot, "AG", self.root / "agents"),
+                        patch.object(autopilot, "REPO", self.root),
+                        patch.object(autopilot, "STATUS_JSON", self.root / "agents" / "STATUS.json")]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in reversed(self.patches):
+            p.stop()
+
+    def test_note_is_queued_for_the_director(self):
+        out = []
+        with patch("builtins.print", side_effect=lambda *a, **k: out.append(" ".join(map(str, a)))):
+            self.assertEqual(cli.main(["note", "use", "PostgreSQL"]), 0)
+        self.assertEqual([n["text"] for n in autopilot.take_inbox()], ["use PostgreSQL"])
+        self.assertIn("No run is active", out[0])
+
+    def test_unfinished_job_question_only_when_interactive(self):
+        autopilot.write_job({"id": "j1", "goal": "Old goal", "state": "blocked", "last_step": 3})
+        with patch.object(sys.stdin, "isatty", return_value=False), patch("builtins.print"):
+            self.assertFalse(cli.unfinished_job_choice(autopilot, "new"))
+        for answer, expected in (("c", True), ("n", False), ("q", None)):
+            with patch.object(sys.stdin, "isatty", return_value=True), patch("builtins.print"), \
+                    patch("builtins.input", return_value=answer):
+                self.assertIs(cli.unfinished_job_choice(autopilot, "new"), expected)
+        autopilot.write_job({"id": "j2", "goal": "Done goal", "state": "done"})
+        self.assertFalse(cli.unfinished_job_choice(autopilot, "new"))
+
+    def test_history_and_memory_commands(self):
+        autopilot.write_job({"id": "20261207-140000", "goal": "Add health endpoint", "state": "done",
+                             "created": 1796650000, "last_step": 5})
+        out = []
+        with patch("builtins.print", side_effect=lambda *a, **k: out.append(" ".join(map(str, a)))):
+            cli.main(["history"])
+            cli.main(["memory", "add", "API", "lives", "in", "src/api"])
+            cli.main(["memory"])
+        text = "\n".join(out)
+        self.assertIn("* 20261207-140000   done", text)
+        self.assertIn("Add health endpoint", text)
+        self.assertIn("- API lives in src/api", text)
+
+    def test_help_lists_new_commands(self):
+        for word in ("baton note", "baton history", "baton tail", "baton memory", "--new"):
+            self.assertIn(word, cli.HELP)

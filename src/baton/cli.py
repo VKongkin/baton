@@ -19,24 +19,36 @@ Run it inside any git repository (any subfolder works):
   baton setup [--global]          configure the three required agent roles interactively
   baton config show|validate      inspect or validate effective configuration
   baton providers list            list built-in provider adapters
-  baton run "goal"                start a new job (or: -f goal.txt, or -)
-  baton run --dry-run "goal"      preview all role providers/commands without executing
-  baton continue "instruction"    keep the ledger and carry on / answer a waiting question
-  baton status                    one-shot status (use from a second terminal tab)
-  baton watch                     live status, refreshes every 3s, stops when the run ends
-  baton log [-f]                  show (or follow) agents/RUN.log
   baton doctor [--probe]          check tools, logins and config (--probe sends one tiny prompt to each agent)
-  baton --version
 
-Run options:  --no-wait (save + exit instead of waiting at a question)  --quiet  --verbose
+Jobs:
+  baton run "goal"                start a NEW job; an unfinished job is archived first (asks when interactive)
+  baton run --dry-run "goal"      preview all role providers/commands without executing
+  baton continue "instruction"    carry on with the CURRENT job: answer its question, resume after a
+                                  pause/limit/stop, or add a follow-up instruction (fresh step/time budget)
+  baton note "instruction"        steer the RUNNING job from another tab (the Director reads it next)
+  baton history                   list the current and archived jobs
+
+While it runs (from another terminal tab):
+  baton status                    one-shot status: step, current agent, what it is doing, next step
+  baton watch                     live status, refreshes every 3s, stops when the run ends
+  baton tail [-f]                 what the current agent is printing right now (agents/transcripts/)
+  baton log [-f]                  Baton's own timestamped run log (agents/RUN.log)
+
+Project memory (agents/MEMORY.md, shared by all roles across jobs):
+  baton memory                    show it          baton memory add "fact"    add a note for every agent
+
+Run options:  --new (skip the unfinished-job question)  --no-wait (save + exit at a question)  --quiet  --verbose
+  (--verbose also streams each agent's activity into the terminal)
 Personal defaults (model names, etc.): ~/.config/baton/config.json. Per project: agents/config.json.
 baton never stages or commits anything.
 """
 
-RUN_FLAGS = {"--no-wait", "--quiet", "--verbose", "--dry-run"}
-GENERATED = ["agents/handoff/", "agents/backups/", "agents/archive/", "agents/STATUS.json", "agents/STATUS.json.tmp",
-             "agents/STATUS.txt", "agents/RUN.log", "agents/LEDGER.md", "agents/FINAL_REPORT.md",
-             "agents/ESCALATION.md"]
+RUN_FLAGS = {"--no-wait", "--quiet", "--verbose", "--dry-run", "--new"}
+GENERATED = ["agents/handoff/", "agents/backups/", "agents/archive/", "agents/transcripts/", "agents/STATUS.json",
+             "agents/STATUS.json.tmp", "agents/STATUS.txt", "agents/RUN.log", "agents/LEDGER.md",
+             "agents/FINAL_REPORT.md", "agents/ESCALATION.md", "agents/JOB.json", "agents/JOB.json.tmp",
+             "agents/INBOX.jsonl", "agents/INBOX.taking", "agents/MEMORY.md.tmp"]
 
 
 def die(msg, code=1):
@@ -220,6 +232,31 @@ def cmd_dry_run(goal, root):
     return 0
 
 
+def unfinished_job_choice(autopilot, goal):
+    """A new `run` while the current job is unfinished: ask whether to continue it or archive it.
+    Returns True to continue, False for a new job, None to quit."""
+    job = autopilot.read_job()
+    if not job or job.get("state") in (None, "done"):
+        return False
+    if not sys.stdin.isatty():
+        print(f"baton: the previous job was not finished ({job.get('state')}); it will be archived "
+              f"(use `baton continue` to resume a job instead).")
+        return False
+    print(f"baton: the current job is not finished ({job.get('state')}, step {job.get('last_step', '?')}):")
+    print(f"       {autopilot.clip(job.get('goal', ''), 100)}")
+    print(f"       new text: {autopilot.clip(goal, 100)}")
+    try:
+        ans = input("[c]ontinue that job with your text as an instruction, start a [n]ew job (archives the old "
+                    "one), or [q]uit? [c/n/q] ").strip().lower()
+    except EOFError:
+        return None
+    if ans.startswith("c"):
+        return True
+    if ans.startswith("n"):
+        return False
+    return None
+
+
 def cmd_run(args, cont=False):
     goal, flags = read_goal(args)
     root = require_root()
@@ -227,8 +264,19 @@ def cmd_run(args, cont=False):
         return cmd_dry_run(goal, root)
     ensure_init(root)
     from . import autopilot
+    other = autopilot.active_run()
+    if other:
+        die(f"a run is already active here (pid {other.get('pid')}, {other.get('state')}). "
+            f"Watch it: baton watch · steer it: baton note \"{autopilot.clip(goal, 40)}\" · "
+            f"or stop it with Ctrl+C in its terminal first.")
+    if not cont and "--new" not in flags:
+        choice = unfinished_job_choice(autopilot, goal)
+        if choice is None:
+            print("baton: nothing started.")
+            return 1
+        cont = choice
     sys.argv = ["baton", *(["--continue"] if cont else []),
-                *[flag for flag in flags if flag != "--dry-run"], goal]
+                *[flag for flag in flags if flag not in ("--dry-run", "--new")], goal]
     autopilot.entry()
     return 0
 
@@ -240,26 +288,102 @@ def cmd_status(watch):
     return 0
 
 
+def follow(get_path, lines=30, keep_following=False):
+    """Print the last lines of a file; with keep_following, stream new text and switch files when
+    get_path() starts returning a different one (the next agent step)."""
+    path = get_path()
+    if path is None or not path.exists():
+        return False
+    print("\n".join(path.read_text(errors="replace").splitlines()[-lines:]))
+    if not keep_following:
+        return True
+    pos = path.stat().st_size
+    try:
+        while True:
+            time.sleep(1)
+            newer = get_path()
+            if newer is not None and newer != path and newer.exists():
+                path, pos = newer, 0
+                print(f"\n--- now following {path} ---", flush=True)
+            try:
+                size = path.stat().st_size
+            except OSError:
+                continue
+            if size > pos:
+                with path.open(errors="replace") as f:
+                    f.seek(pos)
+                    print(f.read(), end="", flush=True)
+                pos = size
+    except KeyboardInterrupt:
+        pass
+    return True
+
+
 def cmd_log(args):
     root = require_root()
     log = root / "agents" / "RUN.log"
-    if not log.exists():
+    if not follow(lambda: log, 30, "-f" in args):
         die("no agents/RUN.log yet (nothing has run in this repository)")
-    lines = log.read_text(errors="replace").splitlines()
-    print("\n".join(lines[-30:]))
-    if "-f" in args:
-        pos = log.stat().st_size
-        try:
-            while True:
-                time.sleep(1)
-                size = log.stat().st_size
-                if size > pos:
-                    with log.open(errors="replace") as f:
-                        f.seek(pos)
-                        print(f.read(), end="", flush=True)
-                    pos = size
-        except KeyboardInterrupt:
-            pass
+    return 0
+
+
+def cmd_tail(args):
+    require_root()
+    from . import autopilot
+    if not follow(autopilot.current_transcript, 40, "-f" in args):
+        die("no agent transcript yet (agents/transcripts/ is empty); start a job with: baton run \"goal\"")
+    return 0
+
+
+def cmd_note(args):
+    require_root()
+    text = " ".join(args).strip()
+    if not text or text.startswith("-"):
+        die('usage: baton note "instruction for the running job"')
+    from . import autopilot
+    autopilot.queue_note(text)
+    if autopilot.active_run():
+        print("baton: note queued; the Director reads it before its next decision (the current step is not interrupted).")
+    else:
+        print("baton: note saved. No run is active; it is delivered when the next `baton run` or `baton continue` starts.")
+    return 0
+
+
+def cmd_history(args):
+    require_root()
+    from . import autopilot
+    jobs = autopilot.list_jobs()
+    if not jobs:
+        print("No jobs yet. Start one with: baton run \"goal\"")
+        return 0
+    print(f"  {'JOB':<17} {'STATE':<12} {'STEPS':>5}  {'STARTED':<16}  GOAL")
+    for job in jobs[:30]:
+        mark = "*" if job.get("current") else " "
+        started = time.strftime("%Y-%m-%d %H:%M", time.localtime(job["created"])) if job.get("created") else "-"
+        print(f"{mark} {job.get('id', '?'):<17} {job.get('state', '?'):<12} {str(job.get('last_step', '-')):>5}  "
+              f"{started:<16}  {autopilot.clip(job.get('goal', ''), 70)}")
+    print("\n* = current job (resume it: baton continue \"...\"). Archived jobs live in agents/archive/<job>/.")
+    return 0
+
+
+def cmd_memory(args):
+    root = require_root()
+    from . import autopilot, memory
+    path = autopilot.memory_file()
+    if args and args[0] == "add":
+        text = " ".join(args[1:]).strip()
+        if not text:
+            die('usage: baton memory add "fact every agent should know"')
+        memory.add_note(path, text)
+        print(f"baton: added to {autopilot.rel_or_str(path)} (Notes). Every role sees it from the next step on.")
+        return 0
+    if args and args[0] not in ("show",):
+        die('usage: baton memory [show] | baton memory add "fact"', 2)
+    if not path.exists():
+        print("No project memory yet. Baton creates agents/MEMORY.md when a job ends; "
+              "add a note now with: baton memory add \"fact\"")
+        return 0
+    print(path.read_text(errors="replace"), end="")
     return 0
 
 
@@ -339,7 +463,8 @@ def cmd_doctor(args):
             except (SystemExit, ValueError) as e:
                 line(False, f"{name} ({role}) failed: {str(e)[:160]}", "check installation, command and login")
             except autopilot.AgentError as e:
-                line(False, f"{name} ({role}) failed: {str(e)[:160]}", "check the model / CLI login")
+                hint = e.failure.hint if getattr(e, "failure", None) else "check the model / CLI login"
+                line(False, f"{name} ({role}) failed: {str(e)[:160]}", hint)
         shutil.rmtree(tmp, ignore_errors=True)
     elif "--probe" not in args:
         print("\n(add --probe to send one tiny test prompt to each agent)")
@@ -457,6 +582,14 @@ def main(argv=None):
         return cmd_status(True)
     if cmd == "log":
         return cmd_log(rest)
+    if cmd == "tail":
+        return cmd_tail(rest)
+    if cmd == "note":
+        return cmd_note(rest)
+    if cmd == "history":
+        return cmd_history(rest)
+    if cmd == "memory":
+        return cmd_memory(rest)
     if cmd == "doctor":
         return cmd_doctor(rest)
     if cmd == "setup":

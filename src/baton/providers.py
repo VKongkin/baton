@@ -32,6 +32,17 @@ def provider_label(cfg, role):
     return provider_for(cfg, role)
 
 
+def streams_json(cfg, provider):
+    """Claude Code can emit structured progress events; disable with providers.claude.stream=false."""
+    spec = (cfg.get("providers") or {}).get(provider) or {}
+    return provider == "claude" and spec.get("stream", True) is not False
+
+
+def output_format(cfg, role):
+    """How Baton should read this role's live output: 'claude-stream-json' or plain 'text'."""
+    return "claude-stream-json" if streams_json(cfg, provider_for(cfg, role)) else "text"
+
+
 def build_command(cfg, role, prompt, out_file=None, repo=None):
     """Build a CLI invocation for a role. `role` is director/implementer/reviewer."""
     provider = provider_for(cfg, role)
@@ -55,7 +66,9 @@ def build_command(cfg, role, prompt, out_file=None, repo=None):
         return args + [prompt]
     if provider == "claude":
         permission = "plan" if access == "read-only" else "acceptEdits"
-        args = [command, "-p", prompt, "--output-format", "text", "--permission-mode", permission]
+        # stream-json shows each tool call while the agent works; it requires --verbose in print mode.
+        fmt = ["--output-format", "stream-json", "--verbose"] if streams_json(cfg, provider) else ["--output-format", "text"]
+        args = [command, "-p", prompt, *fmt, "--permission-mode", permission]
         if model:
             args += ["--model", str(model)]
         return args

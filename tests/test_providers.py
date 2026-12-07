@@ -41,6 +41,19 @@ class ProviderCommandTests(unittest.TestCase):
         self.assertIn("plan", providers.build_command(self.cfg, "reviewer", "review"))
         self.assertIn("acceptEdits", providers.build_command(self.cfg, "implementer", "build"))
 
+    def test_claude_streams_json_events_by_default_and_can_be_switched_off(self):
+        self.cfg["roles"]["implementer"]["provider"] = "claude"
+        command = providers.build_command(self.cfg, "implementer", "build")
+        self.assertIn("stream-json", command)
+        self.assertIn("--verbose", command)  # required by Claude Code for stream-json in print mode
+        self.assertEqual(providers.output_format(self.cfg, "implementer"), "claude-stream-json")
+        self.assertEqual(providers.output_format(self.cfg, "director"), "text")
+        self.cfg["providers"]["claude"]["stream"] = False
+        command = providers.build_command(self.cfg, "implementer", "build")
+        self.assertEqual(command[command.index("--output-format") + 1], "text")
+        self.assertNotIn("--verbose", command)
+        self.assertEqual(providers.output_format(self.cfg, "implementer"), "text")
+
     def test_custom_command_substitutes_arguments_without_shell(self):
         self.cfg["roles"]["director"]["provider"] = "custom"
         self.cfg["providers"]["custom"] = {"command": "my-agent --prompt {prompt} --cwd {repo} --out {output}"}

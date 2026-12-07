@@ -25,6 +25,7 @@ The CLI provider for each role is selected independently in `agents/config.json`
 - `completion_kind="investigation"` means the deliverable is a non-empty `agents/handoff/...` result. It does not mean project documentation changed.
 - `completion_kind="repository_update"` means at least one declared repository file outside `agents/` was actually changed during this run and exists at completion.
 - `human`: `task` is `""`; `actions` is `[]`; include a specific non-empty `human_question`.
+- Any decision may include `memory`: at most 3 short, verified, durable facts about this project (commands, architecture, conventions, decisions). Never secrets, never task progress. Baton stores them in `agents/MEMORY.md`.
 - Never request commit, push, deploy, database migration, deletion, network, or secrets actions.
 - A malformed decision is a director/validator correction loop, not a human escalation. After the configured correction attempts, the runner stops safely with a diagnostic.
 
@@ -54,6 +55,11 @@ The CLI provider for each role is selected independently in `agents/config.json`
 - Distinguish commands actually run from results reported by another agent.
 - Do not claim browser, database, deployment, or production verification unless it was actually performed and authorized.
 - A passing review does not override unresolved findings; the director must carry them forward or explicitly explain why they remain open.
+
+## Project memory
+- `agents/MEMORY.md` holds notes, decisions, learned facts and recent job history. Baton puts it in every prompt.
+- It can be stale: verify it against the code before relying on it.
+- Do not edit it directly (Baton restores it). The Director proposes new facts through the decision's `memory` field.
 
 ## Project-specific rules (edit this section for your repository)
 - Add rules that only apply here, for example: which folders are off limits, which modules must not change,

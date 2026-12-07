@@ -1,4 +1,40 @@
-# Changelog\n\n## 0.2.2\n- Add `baton run --dry-run` to preview all configured role providers, commands, models, access policies, CLI modes, and executable availability without launching agents or initializing project files.\n- Keep normal execution behavior unchanged.\n\n## 0.2.1
+# Changelog
+
+## 0.3.0
+
+Failures and limits
+- Classify agent failures (usage limit, rate limit, sign-in, missing CLI, model, headless permission, context size, network, timeout, crash) with the CLI's own message, a reset time when reported, and a concrete next step.
+- Pause the job (exit code 6, state `paused`) instead of failing when an agent cannot continue; `baton continue "carry on"` resumes it. Optional `wait_on_limit_min` waits for a limit that resets soon.
+- Retry rate-limit and network failures automatically (`transient_retries`, `retry_backoff_sec`), only when Git HEAD, the index and all files are provably unchanged.
+- Timeouts now record evidence of files changed before the timeout, so a later `continue` still requires a fresh review.
+- A missing agent executable no longer crashes with a traceback; Director failures no longer leave unrestored file edits.
+- `baton doctor --probe` shows the classified hint.
+
+Visibility
+- Stream agent output while it runs: the ticker, `baton status` and `baton watch` show what the agent is doing now and warn when it has been silent for 10+ minutes.
+- Per-step timestamped transcripts in `agents/transcripts/`; `baton tail [-f]` follows the current one; `--verbose` streams agent activity into the terminal.
+- Claude Code runs with `--output-format stream-json --verbose` so each tool call is visible (`providers.claude.stream: false` restores plain text).
+- Wall-clock times on step lines, dates in `agents/RUN.log`, ledger steps and evidence files; a "Next:" hint in status and final output.
+
+Jobs
+- Job records (`agents/JOB.json`), `baton history`, and full archiving of a previous job (handoff, transcripts, ledger, report) to `agents/archive/<job-id>/`. Previously the old ledger was overwritten.
+- `baton run` asks before archiving an unfinished job (`--new` skips the question); only one run may be active per repository.
+- `baton note "..."` steers a running job; `baton continue` pairs an answer with the pending question.
+- `RUN.log` is appended on `continue` instead of being overwritten.
+
+Project memory
+- `agents/MEMORY.md` is shared with all roles on every step: user notes, Director-learned facts (`memory` field in decisions), human decisions, open reviewer issues, and recent job history. Bounded, user-editable, protected from direct agent edits. `baton memory [add "fact"]`.
+- Implementer and Reviewer prompts now include the job goal as context.
+
+Security
+- macOS notifications pass agent-provided text as an argument instead of building AppleScript source from it.
+
+## 0.2.2
+
+- Add `baton run --dry-run` to preview all configured role providers, commands, models, access policies, CLI modes, and executable availability without launching agents or initializing project files.
+- Keep normal execution behavior unchanged.
+
+## 0.2.1
 
 - Decouple orchestration role identity from CLI provider identity throughout execution.
 - Dispatch Implementer and Reviewer through the provider selected for each role.
