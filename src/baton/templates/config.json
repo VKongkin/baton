@@ -42,5 +42,10 @@
   "max_failures_in_row": 2,
   "agent_timeout_min": 45,
   "keep_backups": 6,
-  "on_escalate": "wait"
+  "on_escalate": "wait",
+  "transient_retries": 2,
+  "retry_backoff_sec": 30,
+  "wait_on_limit_min": 0,
+  "memory": true,
+  "memory_max_chars": 6000
 }
