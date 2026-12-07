@@ -23,7 +23,7 @@ python -m pip install -e .
 For a global isolated installation, publish the package to PyPI and install with `pipx install baton-agents`. Until a public release is published, install from a Git repository URL:
 
 ```bash
-pipx install 'git+https://github.com/<OWNER>/<REPOSITORY>.git'
+pipx install 'git+https://github.com/VKongkin/baton.git'
 ```
 
 Baton requires Python 3.9+ and Git. Agent CLIs must be installed and authenticated separately.
