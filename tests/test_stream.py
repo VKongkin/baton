@@ -34,6 +34,13 @@ class RunStreamingTests(unittest.TestCase):
         self.assertTrue(res.timed_out)
         self.assertLess(res.seconds, 10)
 
+    def test_agents_get_no_stdin(self):
+        # codex exec reads "additional input" from a non-terminal stdin; an inherited open pipe would hang it.
+        code = "import sys; print('stdin=%r' % sys.stdin.read())"
+        res = stream.run_streaming([sys.executable, "-c", code], ".", 10)
+        self.assertFalse(res.timed_out)
+        self.assertIn("stdin=''", res.stdout)
+
     def test_missing_executable_raises(self):
         with self.assertRaises(FileNotFoundError):
             stream.run_streaming(["baton-no-such-cli-xyz"], ".", 5)

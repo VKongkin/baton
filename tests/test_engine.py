@@ -159,6 +159,19 @@ class RunAgentTests(Sandbox):
         self.assertEqual(caught.exception.failure.kind, "not_installed")
 
 
+    def test_cli_blocked_by_a_sandbox_raises_agent_unavailable(self):
+        cfg = self.cfg("import sys\nprint('Error: failed to initialize in-process app-server client: "
+                       "Operation not permitted (os error 1)', file=sys.stderr)\nsys.exit(1)\n")
+        with self.assertRaises(autopilot.AgentUnavailable) as caught:
+            autopilot.run_agent(cfg, "custom (director)", autopilot.director_cmd(cfg, self.root / "o", "go"),
+                                self.ag / "handoff" / "d.md", role="director", provider="custom")
+        self.assertEqual(caught.exception.failure.kind, "sandboxed")
+
+    def test_a_stopped_run_is_never_reported_as_smooth(self):
+        self.trk.failure_box(failure("crash"), (), "STOPPED")
+        self.assertEqual(self.trk.health(), "TROUBLE")
+
+
 class JobTests(Sandbox):
     def test_archive_moves_the_whole_previous_job_and_history_lists_it(self):
         (self.ag / "handoff" / "001-implementer-task.md").write_text("task")

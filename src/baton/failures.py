@@ -6,6 +6,7 @@ relevant line from the CLI, a concrete next step and, when the CLI says so, a re
 """
 import dataclasses
 import datetime
+import os
 import re
 import time
 from typing import Optional
@@ -18,13 +19,14 @@ TITLES = {
     "model": "model not available",
     "permission": "a tool permission was denied (headless mode cannot ask)",
     "context": "task too large for the model's context",
+    "sandboxed": "blocked by a sandbox (cannot write its own files)",
     "network": "network error",
     "timeout": "timed out",
     "empty": "returned no output",
     "crash": "exited with an error",
 }
 # Blocking failures pause the job: retrying immediately cannot help and a human must act.
-BLOCKING = {"usage_limit", "auth", "not_installed", "model", "permission"}
+BLOCKING = {"usage_limit", "auth", "not_installed", "model", "permission", "sandboxed"}
 # Transient failures may be retried automatically when the worktree is provably untouched.
 TRANSIENT = {"rate_limit", "network"}
 
@@ -52,6 +54,13 @@ PATTERNS = [
                 r"context_length_exceeded|input is too long"),
     ("permission", r"cannot prompt|requires approval|permission (?:request )?denied by (?:policy|user)|"
                    r"approval required|not allowed in (?:non-interactive|headless)"),
+    # The CLI could not write its own state (e.g. ~/.codex) because Baton itself runs inside a sandbox.
+    # Only lines about the CLI's own setup count: an agent's tool output such as
+    # "touch: cannot touch 'x': Operation not permitted" must not pause the job.
+    ("sandboxed", r"^(?=.*(?:initiali[sz]e|app-server|aliases|database|keychain|\.codex|\.claude|\.gemini|\.junie))"
+                  r".*(?:fail(?:ed)? to|could not|cannot|can't|unable to) "
+                  r".*(?:operation not permitted|os error 1\b|read-only file system|os error 30\b)|"
+                  r"\b(?:EPERM|EROFS)\b[^\n]{0,80}(?:\.codex|\.claude|\.gemini|\.junie|\.config|\.cache|\.local)"),
     ("rate_limit", r"rate[ _-]?limit|too many requests|overloaded|server (?:is )?busy|temporarily unavailable|"
                    r"(?:at|over|insufficient) capacity|resource[_ ]exhausted|please slow down|"
                    + _code(429) + "|" + _code(529) + "|" + _code(503)),
@@ -60,6 +69,20 @@ PATTERNS = [
                 r"stream (?:disconnected|error)|socket hang up|TLS handshake|ssl error"),
 ]
 COMPILED = [(kind, re.compile(rx, re.I)) for kind, rx in PATTERNS]
+
+# Where each CLI keeps its own state; it must be writable for the CLI to start.
+STATE_DIRS = {"codex": "~/.codex", "claude": "~/.claude and ~/.claude.json"}
+
+
+def sandbox_context(env=None):
+    """Describe the agent sandbox or agent shell Baton was started from, or "" when none is detected."""
+    env = os.environ if env is None else env
+    if env.get("CODEX_SANDBOX"):
+        return f"Codex's sandbox (CODEX_SANDBOX={env['CODEX_SANDBOX']})"
+    if env.get("CLAUDECODE"):
+        return "a shell started by Claude Code (CLAUDECODE=1)"
+    return ""
+
 
 LOGIN = {"codex": "codex login", "claude": "claude   (then type /login)", "junie": "junie   (sign in when asked)",
          "antigravity": "agy   (sign in when asked)"}
@@ -224,6 +247,13 @@ def hint_for(kind, role, provider, command="", timeout_min=None, transcript="", 
     if kind == "permission":
         extra = (f' For Antigravity set roles.{role}.mode to "auto".' if provider == "antigravity" else "")
         return f"The CLI wanted to ask for permission but runs headless.{extra} Or add an allow rule in that CLI's settings."
+    if kind == "sandboxed":
+        where = STATE_DIRS.get(provider, "its settings folder in your home directory")
+        found = sandbox_context()
+        inside = f"inside {found}" if found else "inside a sandbox, for example a shell started by an AI agent"
+        return (f"The {provider} CLI may not write its own files ({where}): Baton is running {inside}. "
+                f"Run Baton from a normal terminal instead: {cont}. To keep using that shell, allow its "
+                f"sandbox to write to {where}.")
     if kind == "context":
         return "Baton tells the Director to split the work into smaller tasks."
     if kind == "network":

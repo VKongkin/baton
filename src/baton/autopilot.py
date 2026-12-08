@@ -511,10 +511,10 @@ class Tracker:
             return "WAITING"
         if self.state == "blocked":
             return "PAUSED"
-        if not any(self.counts.values()):
-            return "SMOOTH"
         if not self.last_ok:
             return "TROUBLE"
+        if not any(self.counts.values()):
+            return "SMOOTH"
         return "WATCH" if self.run_i - self.problem_at < 4 else "SMOOTH"
 
     def needed(self):
@@ -670,6 +670,7 @@ class Tracker:
     def failure_box(self, failure, touched=(), heading="FAILED", paused=False):
         """Explain an agent failure: what happened, what the CLI said, what happened to files, what to do."""
         pad = " " * self.indent
+        self.last_ok, self.problem_at = False, self.run_i
         color = "1;33" if paused else "1;31"
         icon = self.ic["wait"] if paused else self.ic["fail"]
         self.out(pad + self.c(color, f"{icon} {heading} · {failure.headline()}"), "always")

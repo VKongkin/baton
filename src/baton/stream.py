@@ -230,7 +230,9 @@ def run_streaming(cmd, cwd, timeout=None, on_line=None):
     On timeout the process is killed and Result.timed_out is True. Ctrl+C kills the child too.
     """
     t0 = time.time()
-    proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # Agents run headless: never hand them Baton's stdin. An inherited pipe that stays open makes
+    # `codex exec` wait for "additional input" until the step times out; a terminal lets them steal keys.
+    proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     out, err = [], []
     threads = [threading.Thread(target=_pump, args=(proc.stdout, "stdout", out, on_line), daemon=True),
                threading.Thread(target=_pump, args=(proc.stderr, "stderr", err, on_line), daemon=True)]

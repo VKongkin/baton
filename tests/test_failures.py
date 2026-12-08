@@ -2,6 +2,7 @@ import datetime
 import sys
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -83,6 +84,49 @@ class ClassifyTests(unittest.TestCase):
     def test_structured_error_from_claude_stream(self):
         f = classify("", "", code=0, reported_error="error_max_turns")
         self.assertEqual(f.kind, "crash")
+
+
+# What codex 0.174 printed when Baton was started from a sandboxed agent shell (cannot write ~/.codex).
+CODEX_SANDBOXED = """WARNING: proceeding, even though we could not create PATH aliases: Operation not permitted (os error 1)
+2026-12-08T15:31:19.367810Z WARN codex_state::runtime: failed to open memories db at /Users/u/.codex/memories_1.sqlite: \
+error returned from database: (code: 14) unable to open database file
+Reading additional input from stdin...
+Error: failed to initialize in-process app-server client: Operation not permitted (os error 1)
+"""
+
+
+class SandboxTests(unittest.TestCase):
+    def test_codex_that_cannot_write_its_own_state_pauses_with_a_terminal_hint(self):
+        with mock.patch.dict("os.environ", {"CODEX_SANDBOX": "seatbelt"}, clear=True):
+            f = failures.classify("director", "codex", 1, "", CODEX_SANDBOXED, ok_output=False, now=NOW)
+        self.assertEqual(f.kind, "sandboxed")
+        self.assertTrue(f.blocking)
+        self.assertTrue(f.detail.startswith("Error: failed to initialize in-process app-server client"))
+        self.assertIn("~/.codex", f.hint)
+        self.assertIn("normal terminal", f.hint)
+        self.assertIn("CODEX_SANDBOX=seatbelt", f.hint)
+        self.assertNotIn("doctor --probe", f.hint)  # the probe would fail the same way
+
+    def test_hint_without_a_known_launcher_still_explains_the_sandbox(self):
+        with mock.patch.dict("os.environ", {}, clear=True):
+            f = failures.classify("director", "codex", 1, "", CODEX_SANDBOXED, ok_output=False, now=NOW)
+        self.assertIn("inside a sandbox, for example a shell started by an AI agent", f.hint)
+
+    def test_node_cli_denied_its_own_config_is_a_sandbox(self):
+        f = failures.classify("implementer", "claude", 1, "",
+                              "Error: EPERM: operation not permitted, open '/Users/u/.claude.json'", now=NOW)
+        self.assertEqual(f.kind, "sandboxed")
+        self.assertIn("~/.claude", f.hint)
+
+    def test_agent_tool_output_about_permissions_does_not_pause_the_job(self):
+        stderr = ("exec: touch notes.txt\ntouch: cannot touch 'notes.txt': Operation not permitted\n"
+                  "mkdir: cannot create directory 'build': Read-only file system\nError: unexpected end of stream\n")
+        self.assertEqual(classify("", stderr).kind, "crash")
+
+    def test_sandbox_context_names_the_launcher(self):
+        self.assertEqual(failures.sandbox_context({}), "")
+        self.assertIn("CODEX_SANDBOX=seatbelt", failures.sandbox_context({"CODEX_SANDBOX": "seatbelt"}))
+        self.assertIn("Claude Code", failures.sandbox_context({"CLAUDECODE": "1"}))
 
 
 class ResetParsingTests(unittest.TestCase):
