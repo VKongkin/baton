@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Recognize an agent CLI that cannot write its own files because Baton runs inside a sandbox (for example `codex exec` failing with "failed to initialize in-process app-server client: Operation not permitted"). The job now pauses with a hint to run Baton from a normal terminal, instead of stopping with a generic crash and a `doctor --probe` suggestion that fails the same way.
+- Agent CLIs get an empty standard input instead of Baton's. When stdin is not a terminal, `codex exec` reads it for extra input, so an inherited pipe that stayed open could leave a step waiting until it timed out.
+- `baton doctor` warns when it runs inside Codex's sandbox (`CODEX_SANDBOX`).
+- A run that stopped on a failure now ends with the label `TROUBLE`, not `SMOOTH`.
+
 ## 0.3.0
 
 Failures and limits

@@ -84,12 +84,13 @@ Baton classifies every agent failure and says what happened, what the CLI said, 
 | Kind | What Baton does |
 |---|---|
 | Usage/plan limit, not signed in, CLI missing, unknown model, headless permission denied | **Pauses** the job (exit code 6) with the reset time when the CLI reports one. Resume with `baton continue "carry on"`. Set `wait_on_limit_min` (e.g. `60`) to wait for a limit that resets soon instead of pausing. |
+| CLI blocked by a sandbox (it cannot write its own files, e.g. `~/.codex`) | **Pauses** the job (exit code 6). This happens when Baton is started from a sandboxed shell, such as one run by an AI agent. Run Baton from a normal terminal, or allow that sandbox to write to the CLI's folder. `baton doctor` warns when it runs inside Codex's sandbox. |
 | Rate limit / overloaded / network | **Retries automatically** (`transient_retries`, backoff from `retry_backoff_sec` or the CLI's Retry-After), but only when Git HEAD, the index and every file are provably unchanged. |
 | Context too large | Counts as a failed step; the Director is told to split the task. |
 | Timeout | Hard stop (exit 2); files changed before the timeout are listed and recorded as evidence so a later `continue` still requires a fresh review. |
 | Crash / empty output | Failed step with the most relevant output line and the transcript path; repeated failures escalate to you. |
 
-`baton doctor --probe` uses the same classification, so a login or limit problem is reported with the same hint.
+`baton doctor --probe` uses the same classification, so a login or limit problem is reported with the same hint. Agent CLIs never receive Baton's standard input, so a run started from a script or pipe cannot leave an agent waiting for input.
 
 ## Project memory
 

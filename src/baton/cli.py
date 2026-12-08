@@ -415,6 +415,11 @@ def cmd_doctor(args):
     print(f"baton {__version__} doctor - repository: {root}")
     line(sys.version_info >= (3, 9), f"python {sys.version.split()[0]}", "baton needs Python 3.9 or newer")
     line(shutil.which("git") is not None, "git", "install git")
+    from .failures import sandbox_context
+    inside = sandbox_context()
+    if inside.startswith("Codex"):
+        line(None, f"running inside {inside}",
+             "agent CLIs may not be allowed to write their own files (e.g. ~/.codex); run baton from a normal terminal")
     # Provider availability is based on the providers actually selected for roles.
     try:
         from . import providers
